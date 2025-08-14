@@ -1,7 +1,7 @@
 First, let's dive deeper into the implementation of the `Tensor` structure. In PyTorch this structure is defined here: 
 https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/templates/TensorBody.h#L92. 
 
-#### TensorBase
+### TensorBase
 
 ```c++
 class Tensor : public TensorBase {};
@@ -15,7 +15,7 @@ class TensorBase {
 };
 ```
 
-#### TensorImpl
+### TensorImpl
 
 `TensorImpl` is an intrusive pointer target, which means that `Tensor` is just a reference. `TensorImpl` contains a reference counter, which will automatically release the memory when the count reaches zero. We can roughly define the details as below:
 
@@ -36,7 +36,7 @@ class TensorImpl : public intrusive_ptr_target {
 };
 ```
 
-#### Storage
+### Storage
 
 So, what is `TensorStorage` ? First, it's still an intrusive pointer target. Then, it contains a `DataPtr` class, which allocated on the GPU using `cuMalloc` and freed with `cuFree` when its lifecycle ends:
 
@@ -62,7 +62,7 @@ public:
 };
 ```
 
-#### CachingAllocator
+### CachingAllocator
 
 The `CachingAllocator` is used to allocate GPU memory. Since it is caching-based, freeing a buffer usually does not actually release it, instead, the buffer is placed into a free list. If the size of a future allocation request is less than or equal to (and not much smaller than) that buffer, the allocator will reuse it. Such memory blocks typically meet certain alignment requirements.
 
@@ -112,7 +112,7 @@ void DeviceAllocator::free(void *ptr) {
 }
 ```
 
-#### GradFunction
+### GradFunction
 
 And what is `GradFunction` ? We provide its definition, and it's easy to see that:
 1. It requires the definition of `backward` function.
