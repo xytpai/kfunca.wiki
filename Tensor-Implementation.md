@@ -1,5 +1,3 @@
-## Tensor Implementation
-
 First, let's dive deeper into the implementation of the `Tensor` structure. In PyTorch this structure is defined here: 
 https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/templates/TensorBody.h#L92. 
 
@@ -125,6 +123,25 @@ class GradFunction : public intrusive_ptr_target {
 public:
     virtual std::vector<Tensor> backward(Tensor grad_output) = 0;
     std::vector<Tensor> inputs;
+};
+
+class AddGradFunction : public GradFunction {
+public:
+    std::vector<Tensor> backward(Tensor grad_output) override {
+        std::vector<Tensor> grad_inputs;
+        grad_inputs.resize(2);
+        if (inputs[0].requires_grad()) {
+            grad_inputs[0] = grad_output;
+        }
+        if (inputs[1].requires_grad()) {
+            grad_inputs[1] = grad_output;
+        }
+        return grad_inputs;
+    }
+    AddGradFunction(const Tensor &left, const Tensor &right) {
+        inputs.push_back(left);
+        inputs.push_back(right);
+    }
 };
 ```
 
