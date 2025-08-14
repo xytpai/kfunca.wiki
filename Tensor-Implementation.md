@@ -112,7 +112,7 @@ void DeviceAllocator::free(void *ptr) {
 }
 ```
 
-### Create a tensor view
+### Create a Tensor View
 
 We can change the way a tensor is interpreted without modifying its storage by only adjusting its stride, size, or offset. This approach is typically used when calling `t.permute()`, `t.view()`, or `t.transpose()`.
 
@@ -242,5 +242,21 @@ void Tensor::update_grad(Tensor grad) {
         grad_.copy_(grad);
         impl->grad_ = std::unique_ptr<Tensor, TensorDeleter>(new Tensor(grad_), [](Tensor *t) { delete t; });
     }
+}
+```
+
+### Integrate Binary Add Autograd
+
+After finishing the autograd engine, adding hooks for binary add function becomes very intuitive.
+
+```c++
+Tensor add(const Tensor &left, const Tensor &right) {
+    Tensor out;
+    out = add_out(out, left, right);
+    out.set_requires_grad((left.requires_grad() || right.requires_grad()));
+    if (out.requires_grad()) {
+        out.set_grad_fn(new AddGradFunction(left, right));
+    }
+    return out;
 }
 ```
