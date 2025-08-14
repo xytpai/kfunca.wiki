@@ -1,3 +1,5 @@
+## Tensor Implementation
+
 First, let's dive deeper into the implementation of the `Tensor` structure. In PyTorch this structure is defined here: 
 https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/templates/TensorBody.h#L92. 
 
@@ -100,6 +102,15 @@ DataPtr DeviceAllocator::allocate(const size_t size, int device, int stream) {
         return {(*it)->ptr, (*it)->ptr, delete_impl};
     }
     return {nullptr, nullptr, delete_nothing};
+}
+
+void DeviceAllocator::free(void *ptr) {
+    Block *block_ptr = ptr_to_block_[ptr];
+    block_ptr->in_use = false;
+    active_blocks_.erase(block_ptr);
+    auto size = block_ptr->size;
+    bool inserted = unused_blocks_[_find_pool_index(size)].insert(block_ptr).second;
+    CHECK_FAIL(inserted);
 }
 ```
 
