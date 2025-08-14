@@ -112,6 +112,52 @@ void DeviceAllocator::free(void *ptr) {
 }
 ```
 
+### Create a tensor view
+
+We can change the way a tensor is interpreted without modifying its storage by only adjusting its stride, size, or offset. This approach is typically used when calling `t.permute()`, `t.view()`, or `t.transpose()`.
+
+```c++
+Tensor TensorImpl::permute(const std::vector<int64_t> dims) const {
+    const auto ndim = dim_;
+    CHECK_FAIL(ndim == dims.size());
+    auto new_sizes = std::vector<int64_t>(ndim);
+    auto new_strides = std::vector<int64_t>(ndim);
+    std::vector<bool> seen_dims(ndim);
+    for (int i = 0; i < ndim; i++) {
+        int d = maybe_wrap_dim(dims[i], ndim);
+        CHECK_FAIL(!seen_dims[d], "permute(): duplicate dims are not allowed.");
+        seen_dims[d] = true;
+        new_sizes[i] = this->shape_[d];
+        new_strides[i] = this->stride_[d];
+    }
+    return as_strided(new_sizes, new_strides);
+}
+
+Tensor Tensor::as_strided(std::vector<int64_t> sizes,
+                          std::vector<int64_t> strides, int64_t storage_offset) const {
+    auto ndim = sizes.size();
+    // in-bounds check
+    auto [min_offset, max_offset] = compute_offset_range(sizes, strides, ndim);
+    min_offset += storage_offset;
+    max_offset += storage_offset;
+    CHECK_FAIL(min_offset >= 0);
+    CHECK_FAIL(max_offset * element_size(dtype_) < this->storage_bytes());
+    // create tensor view
+    Tensor out(*this);
+    out.dim_ = ndim;
+    int64_t numel = 1;
+    for (int i = 0; i < ndim; i++) {
+        out.shape_[i] = sizes[i];
+        numel *= sizes[i];
+        out.stride_[i] = strides[i];
+    }
+    out.numel_ = numel;
+    out.is_contiguous_ = false;
+    out.storage_offset_ = storage_offset;
+    return out;
+}
+```
+
 ### GradFunction
 
 And what is `GradFunction` ? We provide its definition, and it's easy to see that:
