@@ -12,6 +12,7 @@ Using `TensorBase` as the base class for `Tensor` can improve compilation effici
 ```c++
 class TensorBase {
 	intrusive_ptr<TensorImpl> impl_;
+  intrusive_ptr<GradFunction> grad_fn_;
 };
 ```
 
@@ -21,17 +22,16 @@ class TensorBase {
 
 ```c++
 class TensorImpl : public intrusive_ptr_target {
-	int dim_;
+	  int dim_;
     dim_t shape_;
     dim_t stride_;
     ScalarType dtype_;
     int64_t numel_;
     intrusive_ptr<TensorStorage> storage_;
-    intrusive_ptr<TensorStorage> grad_storage_;
-    intrusive_ptr<GradFunction> grad_fn_;
     int64_t storage_offset_ = 0;
     bool is_contiguous_ = true;
     bool requires_grad_ = false;
+    std::unique_ptr<TensorBase, TensorDeleter> grad_;
     /* ... */
 };
 ```
@@ -133,8 +133,7 @@ Tensor TensorImpl::permute(const std::vector<int64_t> dims) const {
     return as_strided(new_sizes, new_strides);
 }
 
-Tensor Tensor::as_strided(std::vector<int64_t> sizes,
-                          std::vector<int64_t> strides, int64_t storage_offset) const {
+void TensorImpl::as_strided_(std::vector<int64_t> sizes, std::vector<int64_t> strides, int64_t storage_offset) {
     auto ndim = sizes.size();
     // in-bounds check
     auto [min_offset, max_offset] = compute_offset_range(sizes, strides, ndim);
@@ -143,18 +142,16 @@ Tensor Tensor::as_strided(std::vector<int64_t> sizes,
     CHECK_FAIL(min_offset >= 0);
     CHECK_FAIL(max_offset * element_size(dtype_) < this->storage_bytes());
     // create tensor view
-    Tensor out(*this);
-    out.dim_ = ndim;
+    dim_ = ndim;
     int64_t numel = 1;
     for (int i = 0; i < ndim; i++) {
-        out.shape_[i] = sizes[i];
+        shape_[i] = sizes[i];
         numel *= sizes[i];
-        out.stride_[i] = strides[i];
+        stride_[i] = strides[i];
     }
-    out.numel_ = numel;
-    out.is_contiguous_ = false;
-    out.storage_offset_ = storage_offset;
-    return out;
+    numel_ = numel;
+    is_contiguous_ = false;
+    storage_offset_ = storage_offset;
 }
 ```
 
@@ -195,45 +192,55 @@ public:
 
 ```c++
 void Tensor::backward(Tensor grad_output) {
-    // Preprocessing: count how many upstream gradients each Tensor needs
-    build_needed_counts(this);
-
-    // Runtime: accumulate gradients, decrement dependency counts, enqueue when ready
-    std::unordered_map<Tensor*, Tensor> grad_acc;
-    std::queue<Tensor> ready;
-
-    grad_acc[out.impl()] = grad_output_or_ones_like(out);
-    ready.push(out);
-
+    std::queue<Tensor *> ready;
+    std::unordered_map<TensorImpl *, int> needed;
+    std::unordered_map<TensorImpl *, Tensor> grad_acc;
+    // build needed counts
+    ready.push(this);
     while (!ready.empty()) {
-        Tensor t = ready.front();
+        auto t = ready.front();
         ready.pop();
-
-        // Get the total accumulated gradient for this tensor
-        Tensor go = std::move(grad_acc[t.impl()]);
-
-        if (t.has_grad_fn()) {
-            auto* fn = t.grad_fn_.get();
-            auto gis = fn->backward(go); // Call once with the total gradient
-            auto& inputs = fn->inputs;
-
+        if (t->has_grad_fn()) {
+            for (auto &input : t->grad_fn_.get()->inputs) {
+                if (!input.requires_grad()) continue;
+                needed[input.impl()] += 1;
+                ready.push(&input);
+            }
+        }
+    }
+    // calculate gradients
+    grad_acc[this->impl()] = grad_output;
+    ready.push(this);
+    while (!ready.empty()) {
+        auto t = ready.front();
+        ready.pop();
+        auto go = grad_acc[t->impl()];
+        if (t->has_grad_fn()) {
+            auto grad_fn = t->grad_fn_.get();
+            auto gis = grad_fn->backward(go);
+            auto &inputs = grad_fn->inputs;
             for (int i = 0; i < inputs.size(); ++i) {
-                auto& inp = inputs[i];
-                if (!inp.requires_grad()) continue;
-
-                // Accumulate gradient
-                auto& acc = grad_acc[inp.impl()];
+                if (!inputs[i].requires_grad()) continue;
+                auto &acc = grad_acc[inputs[i].impl()];
                 acc = acc.defined() ? (acc + gis[i]) : gis[i];
-
-                // Decrement dependency count, enqueue when it reaches zero
-                if (--needed[inp.impl()] == 0) {
-                    ready.push(inp);
+                if (--needed[inputs[i].impl()] == 0) {
+                    ready.push(&inputs[i]);
                 }
             }
-        } else {
-            // Leaf node: write the accumulated gradient into leaf.grad (usually +=)
-            t.update_grad(go); // Should be accumulation rather than overwrite
+        } else if (t->requires_grad()) {
+            t->update_grad(go);
         }
+    }
+}
+
+void Tensor::update_grad(Tensor grad) {
+    auto impl = this->impl_.get();
+    if (impl->grad_.get()) {
+        *impl->grad_ += grad;
+    } else {
+        Tensor grad_ = empty_like(grad);
+        grad_.copy_(grad);
+        impl->grad_ = std::unique_ptr<Tensor, TensorDeleter>(new Tensor(grad_), [](Tensor *t) { delete t; });
     }
 }
 ```
