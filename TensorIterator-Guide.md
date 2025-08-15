@@ -262,3 +262,66 @@ void TensorIterator::coalesce_dimensions() {
     ndim_ = prev_dim + 1;
 }
 ```
+
+### Loops Kernel
+
+Finally is a brief implementation of the loops kernel：
+
+```c++
+void add_kernel(TensorIterator &iter) {
+    DISPATCH_BASIC_TYPES(iter.common_dtype(), "add_kernel", [&]() {
+        using acc_t = acc_type<scalar_t>; // with acc type
+        gpu_kernel(iter, [](acc_t a, acc_t b) {return a + b;});
+    });
+}
+
+template <typename func_t>
+void gpu_kernel(TensorIterator &iter, const func_t &f) {
+    if (!iter.can_use_32bit_indexing()) {
+        for (auto &sub_iter : iter.with_32bit_indexing()) {
+            gpu_kernel(sub_iter, f);
+        }
+        return;
+    }
+    gpu_kernel_impl(iter, f);
+}
+
+template <typename func_t>
+void gpu_kernel_impl(TensorIterator &iter, const func_t &f) {
+    /* ... */
+    if (!dynamic_casting) {
+        if (contiguous) {
+            int vec_size = memory_access::can_vectorize_up_to<func_t>(data);
+            auto input_calc = TrivialOffsetCalculator<traits::arity>();
+            launch_vectorized_kernel(numel, f, data, input_calc, vec_size);
+        } else {
+            auto offset_calc = make_offset_calculator<traits::arity + 1>(iter);
+            constexpr int unroll_factor = sizeof(arg0_t) >= 4 ? 2 : 4;
+            auto fn = LegacyKernelNoCastFunctor<decltype(offset_calc), arg0_t, decltype(data), func_t>(
+                offset_calc, data, f);
+            launch_legacy_kernel<unroll_factor>(numel, fn);
+        }
+    } else {
+        if (contiguous) {
+            memory::array<ScalarType, traits::arity> dtypes;
+            for (int i = 0; i < traits::arity; i++) {
+                dtypes[i] = iter.dtype(i + 1);
+            }
+            auto loader = memory_access::LoadWithCast<traits::arity>(dtypes);
+            auto storer = memory_access::StoreWithCast(iter.dtype(0));
+            auto input_offset_calculator = TrivialOffsetCalculator<traits::arity>();
+            auto output_offset_calculator = TrivialOffsetCalculator<1>();
+            launch_unrolled_kernel<4>(numel, f, data, input_offset_calculator, output_offset_calculator, loader, storer);
+        } else {
+            memory::array<ScalarType, ntensors> dtypes;
+            for (int i = 0; i < ntensors; i++) {
+                dtypes[i] = iter.dtype(i);
+            }
+            auto offset_calc = make_offset_calculator<traits::arity + 1>(iter);
+            auto fn = LegacyKernelCastFunctor<decltype(offset_calc), arg0_t, decltype(data), func_t, decltype(dtypes)>(
+                offset_calc, data, f, dtypes);
+            launch_legacy_kernel<4>(numel, fn);
+        }
+    }
+}
+```
